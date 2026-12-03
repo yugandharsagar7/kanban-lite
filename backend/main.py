@@ -1,14 +1,14 @@
 from contextlib import asynccontextmanager
 
-from fastapi import Depends, FastAPI
+from fastapi import Depends, FastAPI, HTTPException
 from sqlmodel import Session, select
 from fastapi.middleware.cors import CORSMiddleware
 
 from database import create_db_and_tables, get_session
-from models import Ingredient, RestockCard, RestockStatus, Supplier
-from schemas import CardOut, ColumnOut, StatusOut
 from settings import bakery_today
 from settings import FRONTEND_ORIGINS
+from models import CardAction, CardEvent, Ingredient, RestockCard, RestockStatus, Supplier
+from schemas import CardCreate, CardCreated, CardOut, ColumnOut, StatusOut
 
 # Columns where a late delivery counts as overdue (docs/requirements.md, "Board display").
 OVERDUE_COLUMNS = {"Ordered", "Delayed"}
@@ -101,3 +101,34 @@ def get_board(session: Session = Depends(get_session)):
             )
         )
     return board
+
+
+
+@app.post("/cards", status_code=201, response_model=CardCreated)
+def create_card(data: CardCreate, session: Session = Depends(get_session)):
+    ingredient = session.get(Ingredient, data.ingredient_id)
+    if ingredient is None:
+        raise HTTPException(status_code=404, detail="Ingredient not found")
+
+    first_column = session.exec(select(RestockStatus).order_by(RestockStatus.position)).first()
+
+    card = RestockCard(
+        ingredient_id=ingredient.id,
+        status_id=first_column.id,
+        supplier_id=ingredient.supplier_id,
+        unit_price=ingredient.price_per_unit,
+        quantity=data.quantity if data.quantity is not None else ingredient.regular_restock_qty,
+    )
+    session.add(card)
+    session.flush()
+
+    session.add(
+        CardEvent(
+            card_id=card.id,
+            action=CardAction.created,
+            to_status_id=first_column.id,
+            actor=data.actor,
+        )
+    )
+    session.commit()
+    return CardCreated(id=card.id)

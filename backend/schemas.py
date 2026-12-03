@@ -3,6 +3,7 @@ from decimal import Decimal
 
 from pydantic import computed_field
 from sqlmodel import SQLModel
+from sqlmodel import Field, SQLModel
 
 from models import Role
 
@@ -39,3 +40,14 @@ class CardOut(SQLModel):
 
 class ColumnOut(StatusOut):
     cards: list[CardOut]
+
+
+
+class CardCreate(SQLModel):
+    ingredient_id: int
+    quantity: Decimal | None = Field(default=None, gt=0, max_digits=10, decimal_places=3)
+    actor: str = Field(min_length=1)
+
+
+class CardCreated(SQLModel):
+    id: int
