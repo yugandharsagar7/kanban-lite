@@ -4,6 +4,43 @@ What I built each session, the ideas that mattered, the decisions I made and why
 and what went wrong. Newest first. The "In my own words" line in each entry is
 mine to fill in.
 
+## 2026-11-30 to 12-02: Creating and editing cards
+
+**Built:** `POST /cards` and the first `PATCH /cards/{id}` (quantity only), typed
+myself. Claude Code hardened both, extended `PATCH` to every editable field, added
+"Delivery date needed (Bakery Manager)" to the board, and wrote the tests:
+109 back-end and 23 front-end tests passing. A "Run it locally" cheat sheet in
+the README.
+
+**Key ideas**
+- GET reads, POST creates, PATCH changes part of something.
+- Status codes: 201 created, 404 not found (including deleted cards), 409 the
+  card's state doesn't allow it (the lock), 422 the input itself is invalid.
+- Input models (`CardCreate`, `CardUpdate`) check input before my code runs:
+  "reject, don't round" lives there. They also trim spaces and reject unknown
+  fields, so a typo like "quantiy" can't silently order the regular amount.
+- Check everything first, then change anything, so a rejected request changes
+  nothing.
+- Red, green (test-driven development): write the test, watch it fail, then fix
+  the code. A test can pass for the wrong reason; check it fails for its own.
+- Read a traceback from the bottom up: the last line says what went wrong, the
+  lowest line in my own files says where. `...` in Python is a real value
+  (Ellipsis), not a placeholder.
+- Pytest doesn't need the server running: tests build the app in memory.
+
+**Design decisions (mine)**
+- One principle for editing and moving: only the role whose turn it is may act
+  on a card in that column. Nothing is editable in Owner review or Restocked.
+- Quantity, unit price and supplier lock together at Owner review, so the owner
+  approves the exact amount. A different supplier later means moving back.
+- The manager enters the expected delivery date once a card reaches Ordered; the
+  app suggests today plus the usual delivery days. A missing date is flagged.
+- Delay reason and next action stay editable while a card is Delayed.
+- Office hours go to browser-only learning (Python practice, system design,
+  reading ahead), home hours to building. No Kanban Lite code on the office machine.
+
+**In my own words:**
+
 ## 2026-11-25 to 28: First look at the board in the browser
 
 **Built:** CORS in the API (typed myself). The React + TypeScript app in

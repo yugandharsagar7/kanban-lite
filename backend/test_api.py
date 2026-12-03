@@ -478,3 +478,229 @@ def test_new_card_goes_to_the_end_of_running_low(seeded_client, engine):
     older = [p for card_id, p in positions.items() if card_id not in (first, second)]
     assert positions[first] == max(older) + 1
     assert positions[second] == positions[first] + 1
+
+
+# ---------------------------------------------------------------------------
+# PATCH /cards/{id}: editing a card
+# ---------------------------------------------------------------------------
+
+
+def supplier_id(engine, name):
+    """Look up a supplier's id by its name."""
+    with Session(engine) as session:
+        return session.exec(select(Supplier.id).where(Supplier.name == name)).one()
+
+
+def saved_card(engine, card_id):
+    """The card as it is saved in the database right now."""
+    with Session(engine) as session:
+        return session.get(RestockCard, card_id)
+
+
+def edited_events(engine, card_id):
+    with Session(engine) as session:
+        return session.exec(
+            select(CardEvent)
+            .where(CardEvent.card_id == card_id, CardEvent.action == CardAction.edited)
+            .order_by(CardEvent.id)
+        ).all()
+
+
+def test_quantity_can_be_edited_in_running_low(seeded_client, engine):
+    flour = find_card(engine, "Running low", "Bread flour")
+    response = seeded_client.patch(f"/cards/{flour}", json={"quantity": "30", "actor": "Chef Sam"})
+    assert response.status_code == 200
+    assert saved_card(engine, flour).quantity == Decimal("30")
+
+
+def test_quantity_price_and_supplier_can_be_edited_in_manager_review(seeded_client, engine):
+    sugar = find_card(engine, "Manager review", "Granulated sugar")
+    dairy = supplier_id(engine, "Meadow Lane Dairy")
+    response = seeded_client.patch(
+        f"/cards/{sugar}",
+        json={"quantity": "12", "unit_price": "1.2345", "supplier_id": dairy, "actor": "Manager Alex"},
+    )
+    assert response.status_code == 200
+    card_now = saved_card(engine, sugar)
+    assert (card_now.quantity, card_now.unit_price, card_now.supplier_id) == (
+        Decimal("12"),
+        Decimal("1.2345"),
+        dairy,
+    )
+
+
+@pytest.mark.parametrize(
+    "column_name, ingredient",
+    [("Ordered", "Heavy cream"), ("Delayed", "Vanilla pods")],
+)
+def test_expected_delivery_date_can_be_edited_in_ordered_and_delayed(
+    seeded_client, engine, column_name, ingredient
+):
+    card_id = find_card(engine, column_name, ingredient)
+    response = seeded_client.patch(
+        f"/cards/{card_id}", json={"expected_delivery_date": "2026-12-24", "actor": "Manager Alex"}
+    )
+    assert response.status_code == 200
+    assert saved_card(engine, card_id).expected_delivery_date == date(2026, 12, 24)
+
+
+def test_delay_details_can_be_edited_in_delayed(seeded_client, engine):
+    vanilla = find_card(engine, "Delayed", "Vanilla pods")
+    response = seeded_client.patch(
+        f"/cards/{vanilla}",
+        json={
+            "delay_reason": "Second supplier also out of stock",
+            "delay_next_action": "Collect from the warehouse",
+            "actor": "Manager Alex",
+        },
+    )
+    assert response.status_code == 200
+    card_now = saved_card(engine, vanilla)
+    assert card_now.delay_reason == "Second supplier also out of stock"
+    assert card_now.delay_next_action == "Collect from the warehouse"
+
+
+@pytest.mark.parametrize(
+    "column_name, ingredient, change, field_label",
+    [
+        ("Owner review", "Unsalted butter", {"quantity": "6"}, "quantity"),
+        ("Running low", "Whole milk", {"unit_price": "1"}, "unit price"),
+        ("Ordered", "Heavy cream", {"supplier_id": 1}, "supplier"),
+        ("Manager review", "Saffron", {"expected_delivery_date": "2026-12-24"}, "expected delivery date"),
+        ("Ordered", "Free-range eggs", {"delay_reason": "Late"}, "delay reason"),
+        ("Ordered", "Free-range eggs", {"delay_next_action": "Call them"}, "delay next action"),
+        ("Restocked", "Bread flour", {"expected_delivery_date": "2026-12-24"}, "expected delivery date"),
+    ],
+    ids=[
+        "quantity in owner review",
+        "price in running low",
+        "supplier in ordered",
+        "date in manager review",
+        "delay reason in ordered",
+        "next action in ordered",
+        "date in restocked",
+    ],
+)
+def test_field_edited_in_the_wrong_column_gives_409(
+    seeded_client, engine, column_name, ingredient, change, field_label
+):
+    card_id = find_card(engine, column_name, ingredient)
+    before = count_rows(engine)
+    response = seeded_client.patch(f"/cards/{card_id}", json={**change, "actor": "Manager Alex"})
+    assert response.status_code == 409
+    assert field_label in response.json()["detail"]
+    assert column_name in response.json()["detail"]
+    assert count_rows(engine) == before
+
+
+def test_every_wrong_field_is_named(seeded_client, engine):
+    cream = find_card(engine, "Ordered", "Heavy cream")
+    response = seeded_client.patch(
+        f"/cards/{cream}", json={"unit_price": "1", "supplier_id": 1, "actor": "Manager Alex"}
+    )
+    assert response.status_code == 409
+    assert response.json()["detail"] == "Can't edit unit price, supplier in Ordered"
+
+
+def test_one_edited_event_lists_every_change(seeded_client, engine):
+    sugar = find_card(engine, "Manager review", "Granulated sugar")
+    seeded_client.patch(
+        f"/cards/{sugar}",
+        json={
+            "quantity": "12",
+            "unit_price": "1.2345",
+            "supplier_id": supplier_id(engine, "Meadow Lane Dairy"),
+            "actor": "Manager Alex",
+        },
+    )
+    events = edited_events(engine, sugar)
+    assert len(events) == 1
+    assert events[0].actor == "Manager Alex"
+    assert events[0].note == (
+        "quantity: 10.000 -> 12.000; unit price: 1.1500 -> 1.2345; "
+        "supplier: Golden Mill Supplies -> Meadow Lane Dairy"
+    )
+
+
+def test_unchanged_value_is_not_recorded(seeded_client, engine):
+    flour = find_card(engine, "Running low", "Bread flour")
+    response = seeded_client.patch(f"/cards/{flour}", json={"quantity": "25", "actor": "Chef Sam"})
+    assert response.status_code == 200
+    assert edited_events(engine, flour) == []
+
+
+def test_editing_a_deleted_card_gives_404(seeded_client, engine):
+    with Session(engine) as session:
+        deleted = session.exec(select(RestockCard.id).where(RestockCard.deleted_at.is_not(None))).one()
+    response = seeded_client.patch(f"/cards/{deleted}", json={"quantity": "5", "actor": "Chef Sam"})
+    assert response.status_code == 404
+
+
+def test_editing_an_unknown_card_gives_404(seeded_client):
+    response = seeded_client.patch("/cards/999", json={"quantity": "5", "actor": "Chef Sam"})
+    assert response.status_code == 404
+
+
+def test_unknown_supplier_gives_404_and_changes_nothing(seeded_client, engine):
+    sugar = find_card(engine, "Manager review", "Granulated sugar")
+    before = count_rows(engine)
+    response = seeded_client.patch(
+        f"/cards/{sugar}", json={"quantity": "12", "supplier_id": 999, "actor": "Manager Alex"}
+    )
+    assert response.status_code == 404
+    assert response.json()["detail"] == "Supplier not found"
+    assert saved_card(engine, sugar).quantity == Decimal("10")  # the quantity wasn't changed either
+    assert count_rows(engine) == before
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        {"actor": "Chef Sam"},
+        {"quantity": None, "actor": "Chef Sam"},
+        {"expected_delivery_date": None, "actor": "Manager Alex"},
+        {"delay_reason": "   ", "actor": "Manager Alex"},
+        {"unit_price": "1.23456", "actor": "Manager Alex"},
+        {"unit_price": "-1", "actor": "Manager Alex"},
+        {"quantity": "0", "actor": "Chef Sam"},
+        {"quantity": "5", "actor": "   "},
+        {"quantity": "5"},
+        {"ingredient_id": 2, "actor": "Chef Sam"},
+    ],
+    ids=[
+        "nothing to change",
+        "quantity sent as empty",
+        "date sent as empty",
+        "blank delay reason",
+        "price with 5 decimal places",
+        "negative price",
+        "zero quantity",
+        "blank actor",
+        "missing actor",
+        "unknown field",
+    ],
+)
+def test_invalid_edit_is_rejected(seeded_client, engine, body):
+    card_id = find_card(engine, "Running low", "Bread flour")
+    before = count_rows(engine)
+    assert seeded_client.patch(f"/cards/{card_id}", json=body).status_code == 422
+    assert count_rows(engine) == before
+
+
+# ---------------------------------------------------------------------------
+# Delivery date needed
+# ---------------------------------------------------------------------------
+
+
+def test_ordered_card_without_a_date_needs_one(seeded_client, engine):
+    cream = find_card(engine, "Ordered", "Heavy cream")
+    update_card(engine, cream, expected_delivery_date=None)
+    board = get_board(seeded_client)
+    assert card(board, "Ordered", "Heavy cream")["delivery_date_needed"] is True
+    assert card(board, "Ordered", "Free-range eggs")["delivery_date_needed"] is False
+
+
+def test_only_ordered_cards_can_need_a_delivery_date(seeded_client):
+    # Running low, Manager review and Owner review cards have no date, but don't need one yet.
+    board = get_board(seeded_client)
+    assert [c["ingredient"] for c in all_cards(board) if c["delivery_date_needed"]] == []

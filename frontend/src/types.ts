@@ -21,6 +21,7 @@ export interface Card {
   delay_next_action: string | null
   is_overdue: boolean
   awaiting_payment: boolean
+  delivery_date_needed: boolean
 }
 
 export interface Column {

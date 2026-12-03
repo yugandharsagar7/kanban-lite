@@ -1,7 +1,7 @@
 from datetime import date
 from decimal import Decimal
 
-from pydantic import computed_field
+from pydantic import computed_field, model_validator
 from sqlmodel import Field, SQLModel
 
 from models import Role
@@ -35,6 +35,7 @@ class CardOut(SQLModel):
     delay_next_action: str | None
     is_overdue: bool
     awaiting_payment: bool
+    delivery_date_needed: bool
 
 
 class ColumnOut(StatusOut):
@@ -57,9 +58,32 @@ class CardCreated(SQLModel):
 
 
 class CardUpdate(SQLModel):
+    """An edit to a card. Send only the fields to change, plus who is making the edit."""
+
     model_config = {"str_strip_whitespace": True, "extra": "forbid"}
-    quantity: Decimal = Field(gt=0, max_digits=10, decimal_places=3)
+
     actor: str = Field(min_length=1)
+    quantity: Decimal | None = Field(default=None, gt=0, max_digits=10, decimal_places=3)
+    unit_price: Decimal | None = Field(default=None, ge=0, max_digits=10, decimal_places=4)
+    supplier_id: int | None = None
+    expected_delivery_date: date | None = None
+    delay_reason: str | None = Field(default=None, min_length=1)
+    delay_next_action: str | None = Field(default=None, min_length=1)
+
+    @model_validator(mode="after")
+    def check_something_to_change(self):
+        """At least one field must be sent, and none may be sent as empty (null)."""
+        sent = self.model_fields_set - {"actor"}
+        if not sent:
+            raise ValueError("Send at least one field to change")
+        empty = sorted(name for name in sent if getattr(self, name) is None)
+        if empty:
+            raise ValueError(f"These fields can't be empty: {', '.join(empty)}")
+        return self
+
+    def requested_changes(self) -> dict:
+        """The fields that were sent, with their new values (actor not included)."""
+        return {name: getattr(self, name) for name in self.model_fields_set - {"actor"}}
 
 
 class CardUpdated(SQLModel):

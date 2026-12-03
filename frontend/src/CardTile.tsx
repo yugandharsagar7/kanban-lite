@@ -1,9 +1,10 @@
 import { formatDate, formatMoney, formatQuantity } from './format'
 import type { Card } from './types'
 
-// Fixed text from docs/requirements.md ("Board display"). The role name must
+// Fixed text from docs/requirements.md ("Board display"). The role names must
 // match Role.bakery_manager in ROLE_DISPLAY_NAMES in backend/models.py.
 const AWAITING_PAYMENT_LABEL = 'Awaiting payment (Bakery Manager)'
+const DELIVERY_DATE_NEEDED_LABEL = 'Delivery date needed (Bakery Manager)'
 
 // One restock card.
 export function CardTile({ card }: { card: Card }) {
@@ -13,12 +14,15 @@ export function CardTile({ card }: { card: Card }) {
     <article className={card.is_overdue ? 'card card-overdue' : 'card'}>
       <h3 className="card-title">{card.ingredient}</h3>
 
-      {(card.is_overdue || card.is_paid || card.awaiting_payment) && (
+      {(card.is_overdue || card.is_paid || card.awaiting_payment || card.delivery_date_needed) && (
         <div className="card-badges">
           {card.is_overdue && <span className="badge badge-overdue">Overdue</span>}
           {card.is_paid && <span className="badge badge-paid">Paid</span>}
           {card.awaiting_payment && (
             <span className="badge badge-awaiting">{AWAITING_PAYMENT_LABEL}</span>
+          )}
+          {card.delivery_date_needed && (
+            <span className="badge badge-awaiting">{DELIVERY_DATE_NEEDED_LABEL}</span>
           )}
         </div>
       )}

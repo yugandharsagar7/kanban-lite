@@ -42,6 +42,11 @@ def is_awaiting_payment(card, status):
     return status.is_final and card.paid_at is None
 
 
+def needs_delivery_date(card, status):
+    """In Ordered without an expected delivery date (docs/requirements.md, "Board display")."""
+    return status.name == "Ordered" and card.expected_delivery_date is None
+
+
 @app.get("/health")
 def health():
     return {"status": "ok"}
@@ -86,6 +91,7 @@ def get_board(session: Session = Depends(get_session)):
                         delay_next_action=card.delay_next_action,
                         is_overdue=is_overdue(card, status, today),
                         awaiting_payment=is_awaiting_payment(card, status),
+                        delivery_date_needed=needs_delivery_date(card, status),
                     )
                 )
         board.append(
@@ -142,7 +148,39 @@ def create_card(data: CardCreate, session: Session = Depends(get_session)):
 
 
 
-QUANTITY_EDITABLE_IN = {"Running low", "Manager review"}
+# Which columns each field can be edited in (docs/requirements.md, "Card movement rules").
+# The order here is also the order changes are listed in the "edited" event.
+EDITABLE_IN = {
+    "quantity": {"Running low", "Manager review"},
+    "unit_price": {"Manager review"},
+    "supplier_id": {"Manager review"},
+    "expected_delivery_date": {"Ordered", "Delayed"},
+    "delay_reason": {"Delayed"},
+    "delay_next_action": {"Delayed"},
+}
+
+# How each field is named in error messages and in the card history.
+FIELD_LABELS = {
+    "quantity": "quantity",
+    "unit_price": "unit price",
+    "supplier_id": "supplier",
+    "expected_delivery_date": "expected delivery date",
+    "delay_reason": "delay reason",
+    "delay_next_action": "delay next action",
+}
+
+
+def describe(field, value, session):
+    """A value as it appears in the card history, e.g. "12.000" or a supplier's name."""
+    if field == "quantity":
+        return f"{value:.3f}"
+    if field == "unit_price":
+        return f"{value:.4f}"
+    if field == "supplier_id":
+        return session.get(Supplier, value).name
+    if field == "expected_delivery_date":
+        return "none" if value is None else value.isoformat()
+    return f'"{value}"'
 
 
 @app.patch("/cards/{card_id}", response_model=CardUpdated)
@@ -151,23 +189,44 @@ def update_card(card_id: int, data: CardUpdate, session: Session = Depends(get_s
     if card is None or card.deleted_at is not None:
         raise HTTPException(status_code=404, detail="Card not found")
 
+    # Check everything before changing anything, so a rejected edit changes nothing.
     status = session.get(RestockStatus, card.status_id)
-    if status.name not in QUANTITY_EDITABLE_IN:
+    requested = data.requested_changes()
+    not_allowed = [
+        FIELD_LABELS[field]
+        for field in EDITABLE_IN
+        if field in requested and status.name not in EDITABLE_IN[field]
+    ]
+    if not_allowed:
         raise HTTPException(
             status_code=409,
-            detail=f"The quantity can't be edited in {status.name}",
+            detail=f"Can't edit {', '.join(not_allowed)} in {status.name}",
         )
+    if "supplier_id" in requested and session.get(Supplier, requested["supplier_id"]) is None:
+        raise HTTPException(status_code=404, detail="Supplier not found")
 
-    old_quantity = card.quantity
-    card.quantity = data.quantity
-    session.add(card)
-    session.add(
-        CardEvent(
-            card_id=card.id,
-            action=CardAction.edited,
-            actor=data.actor,
-            note=f"quantity {old_quantity} -> {data.quantity}",
+    # Apply the changes, listing each real change (old -> new) for the history.
+    changes = []
+    for field in EDITABLE_IN:
+        if field not in requested:
+            continue
+        old, new = getattr(card, field), requested[field]
+        if old == new:
+            continue  # same as now: not a change
+        changes.append(
+            f"{FIELD_LABELS[field]}: {describe(field, old, session)} -> {describe(field, new, session)}"
         )
-    )
-    session.commit()
+        setattr(card, field, new)
+
+    if changes:
+        session.add(card)
+        session.add(
+            CardEvent(
+                card_id=card.id,
+                action=CardAction.edited,
+                actor=data.actor,
+                note="; ".join(changes),
+            )
+        )
+        session.commit()
     return CardUpdated(id=card.id)
