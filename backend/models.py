@@ -136,6 +136,9 @@ class RestockCard(SQLModel, table=True):
     deleted_reason: str | None = None
 
 class CardEvent(SQLModel, table=True):
+    __table_args__ = (
+        CheckConstraint("trim(actor) <> ''", name="ck_event_actor_not_blank"),
+    )
     id: int | None = Field(default=None, primary_key=True)
     card_id: int = Field(foreign_key="restockcard.id")
     action: CardAction = Field(sa_column=enum_column(CardAction, "card_action"))

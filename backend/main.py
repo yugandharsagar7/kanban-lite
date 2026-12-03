@@ -1,12 +1,10 @@
 from contextlib import asynccontextmanager
 
 from fastapi import Depends, FastAPI, HTTPException
-from sqlmodel import Session, select
+from sqlmodel import Session, func, select
 from fastapi.middleware.cors import CORSMiddleware
-
 from database import create_db_and_tables, get_session
-from settings import bakery_today
-from settings import FRONTEND_ORIGINS
+from settings import FRONTEND_ORIGINS, bakery_today
 from models import CardAction, CardEvent, Ingredient, RestockCard, RestockStatus, Supplier
 from schemas import CardCreate, CardCreated, CardOut, ColumnOut, StatusOut
 
@@ -111,6 +109,14 @@ def create_card(data: CardCreate, session: Session = Depends(get_session)):
         raise HTTPException(status_code=404, detail="Ingredient not found")
 
     first_column = session.exec(select(RestockStatus).order_by(RestockStatus.position)).first()
+    if first_column is None:
+        raise HTTPException(status_code=409, detail="The board has no columns yet")
+
+    # New cards go to the end of the column: one past its highest position.
+    highest_position = session.exec(
+        select(func.max(RestockCard.position)).where(RestockCard.status_id == first_column.id)
+    ).one()
+    position = 0 if highest_position is None else highest_position + 1
 
     card = RestockCard(
         ingredient_id=ingredient.id,
@@ -118,6 +124,7 @@ def create_card(data: CardCreate, session: Session = Depends(get_session)):
         supplier_id=ingredient.supplier_id,
         unit_price=ingredient.price_per_unit,
         quantity=data.quantity if data.quantity is not None else ingredient.regular_restock_qty,
+        position=position,
     )
     session.add(card)
     session.flush()

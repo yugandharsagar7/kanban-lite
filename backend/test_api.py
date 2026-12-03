@@ -17,7 +17,15 @@ from sqlmodel import Session, SQLModel, select
 
 import main
 from database import get_session, make_engine
-from models import Ingredient, RestockCard, RestockStatus, Supplier
+from models import (
+    CardAction,
+    CardEvent,
+    Ingredient,
+    RestockCard,
+    RestockStatus,
+    Supplier,
+    Unit,
+)
 from seed import seed
 
 
@@ -298,3 +306,175 @@ def test_paid_restocked_card_is_not_awaiting_payment(seeded_client):
     assert card(board, "Restocked", "Bread flour")["awaiting_payment"] is False
     # Most other cards are unpaid too, but they aren't in Restocked, so none waits for payment.
     assert [c["ingredient"] for c in all_cards(board) if c["awaiting_payment"]] == []
+
+
+# ---------------------------------------------------------------------------
+# POST /cards: creating a restock card
+# ---------------------------------------------------------------------------
+
+
+def ingredient_id(engine, name):
+    """Look up an ingredient's id by its name."""
+    with Session(engine) as session:
+        return session.exec(select(Ingredient.id).where(Ingredient.name == name)).one()
+
+
+def count_rows(engine):
+    """How many cards and events are saved, to check a rejected request saved nothing."""
+    with Session(engine) as session:
+        cards = len(session.exec(select(RestockCard.id)).all())
+        events = len(session.exec(select(CardEvent.id)).all())
+    return cards, events
+
+
+def test_new_card_starts_in_running_low_with_a_snapshot(seeded_client, engine):
+    flour = ingredient_id(engine, "Bread flour")
+    response = seeded_client.post("/cards", json={"ingredient_id": flour, "actor": "Kitchen Jo"})
+    assert response.status_code == 201
+
+    with Session(engine) as session:
+        new_card = session.get(RestockCard, response.json()["id"])
+        ingredient = session.get(Ingredient, flour)
+        assert session.get(RestockStatus, new_card.status_id).name == "Running low"
+        assert new_card.unit_price == ingredient.price_per_unit
+        assert new_card.supplier_id == ingredient.supplier_id
+
+
+def test_new_card_appears_on_the_board(seeded_client, engine):
+    flour = ingredient_id(engine, "Bread flour")
+    new_id = seeded_client.post("/cards", json={"ingredient_id": flour, "actor": "Kitchen Jo"}).json()["id"]
+    assert new_id in [c["id"] for c in column(get_board(seeded_client), "Running low")["cards"]]
+
+
+def test_new_card_without_quantity_uses_regular_restock_quantity(seeded_client, engine):
+    flour = ingredient_id(engine, "Bread flour")
+    new_id = seeded_client.post("/cards", json={"ingredient_id": flour, "actor": "Kitchen Jo"}).json()["id"]
+    with Session(engine) as session:
+        assert session.get(RestockCard, new_id).quantity == Decimal("25")
+
+
+def test_new_card_keeps_the_quantity_given(seeded_client, engine):
+    saffron = ingredient_id(engine, "Saffron")
+    response = seeded_client.post(
+        "/cards", json={"ingredient_id": saffron, "quantity": "0.125", "actor": "Kitchen Jo"}
+    )
+    with Session(engine) as session:
+        assert session.get(RestockCard, response.json()["id"]).quantity == Decimal("0.125")
+
+
+def test_new_card_records_a_created_event_with_the_actor(seeded_client, engine):
+    flour = ingredient_id(engine, "Bread flour")
+    new_id = seeded_client.post("/cards", json={"ingredient_id": flour, "actor": "Kitchen Jo"}).json()["id"]
+    with Session(engine) as session:
+        running_low = session.get(RestockCard, new_id).status_id
+        events = session.exec(select(CardEvent).where(CardEvent.card_id == new_id)).all()
+    assert [(e.action, e.from_status_id, e.to_status_id, e.actor) for e in events] == [
+        (CardAction.created, None, running_low, "Kitchen Jo")
+    ]
+
+
+@pytest.mark.parametrize(
+    "quantity",
+    ["0.1255", "0", "-1", "12345678.123", "abc"],
+    ids=["4 decimal places", "zero", "negative", "too many digits", "not a number"],
+)
+def test_invalid_quantity_is_rejected(seeded_client, engine, quantity):
+    before = count_rows(engine)
+    response = seeded_client.post(
+        "/cards",
+        json={"ingredient_id": ingredient_id(engine, "Bread flour"), "quantity": quantity, "actor": "Kitchen Jo"},
+    )
+    assert response.status_code == 422
+    assert count_rows(engine) == before
+
+
+def test_unknown_ingredient_gives_404(seeded_client, engine):
+    before = count_rows(engine)
+    response = seeded_client.post("/cards", json={"ingredient_id": 999, "actor": "Kitchen Jo"})
+    assert response.status_code == 404
+    assert response.json()["detail"] == "Ingredient not found"
+    assert count_rows(engine) == before
+
+
+@pytest.mark.parametrize(
+    "actor_field",
+    [{"actor": ""}, {"actor": "   "}, {}],
+    ids=["empty", "only spaces", "missing"],
+)
+def test_missing_or_blank_actor_is_rejected(seeded_client, engine, actor_field):
+    before = count_rows(engine)
+    body = {"ingredient_id": ingredient_id(engine, "Bread flour"), **actor_field}
+    assert seeded_client.post("/cards", json=body).status_code == 422
+    assert count_rows(engine) == before
+
+
+def test_actor_is_saved_without_extra_spaces(seeded_client, engine):
+    flour = ingredient_id(engine, "Bread flour")
+    new_id = seeded_client.post("/cards", json={"ingredient_id": flour, "actor": "  Kitchen Jo  "}).json()["id"]
+    with Session(engine) as session:
+        event = session.exec(select(CardEvent).where(CardEvent.card_id == new_id)).one()
+    assert event.actor == "Kitchen Jo"
+
+
+def test_price_sent_by_the_client_is_rejected(seeded_client, engine):
+    before = count_rows(engine)
+    response = seeded_client.post(
+        "/cards",
+        json={"ingredient_id": ingredient_id(engine, "Bread flour"), "actor": "Kitchen Jo", "unit_price": "0.01"},
+    )
+    assert response.status_code == 422
+    assert count_rows(engine) == before
+
+
+def test_misspelled_field_is_rejected(seeded_client, engine):
+    before = count_rows(engine)
+    response = seeded_client.post(
+        "/cards",
+        json={"ingredient_id": ingredient_id(engine, "Bread flour"), "actor": "Kitchen Jo", "quantiy": "5"},
+    )
+    assert response.status_code == 422
+    assert count_rows(engine) == before
+
+
+def test_creating_a_card_without_columns_gives_a_clear_error(client, engine):
+    # Tables exist but nothing is seeded: one supplier and ingredient, no columns.
+    with Session(engine) as session:
+        supplier = Supplier(name="Test Mill", phone="(212) 555-0199", address="1 Test Street")
+        session.add(supplier)
+        session.flush()
+        flour = Ingredient(
+            name="Bread flour",
+            unit=Unit.kg,
+            price_per_unit=Decimal("0.8800"),
+            regular_restock_qty=Decimal("25"),
+            usual_delivery_days=3,
+            supplier_id=supplier.id,
+        )
+        session.add(flour)
+        session.commit()
+        flour_id = flour.id
+
+    response = client.post("/cards", json={"ingredient_id": flour_id, "actor": "Kitchen Jo"})
+    assert response.status_code == 409
+    assert response.json()["detail"] == "The board has no columns yet"
+
+
+def test_new_card_goes_to_the_end_of_running_low(seeded_client, engine):
+    flour = ingredient_id(engine, "Bread flour")
+    first = seeded_client.post("/cards", json={"ingredient_id": flour, "actor": "Kitchen Jo"}).json()["id"]
+    second = seeded_client.post("/cards", json={"ingredient_id": flour, "actor": "Kitchen Jo"}).json()["id"]
+
+    # On the board, the two new cards come last, in the order they were created.
+    ids = [c["id"] for c in column(get_board(seeded_client), "Running low")["cards"]]
+    assert ids[-2:] == [first, second]
+
+    # In the database, each new card is one position past the previous highest.
+    with Session(engine) as session:
+        running_low = session.get(RestockCard, first).status_id
+        positions = {
+            card.id: card.position
+            for card in session.exec(select(RestockCard).where(RestockCard.status_id == running_low))
+        }
+    older = [p for card_id, p in positions.items() if card_id not in (first, second)]
+    assert positions[first] == max(older) + 1
+    assert positions[second] == positions[first] + 1

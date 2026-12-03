@@ -2,7 +2,6 @@ from datetime import date
 from decimal import Decimal
 
 from pydantic import computed_field
-from sqlmodel import SQLModel
 from sqlmodel import Field, SQLModel
 
 from models import Role
@@ -44,6 +43,10 @@ class ColumnOut(StatusOut):
 
 
 class CardCreate(SQLModel):
+    # Trim spaces from text first, so an actor of "   " counts as empty.
+    # Reject any field not listed here (for example "unit_price" or a typo like "quantiy").
+    model_config = {"str_strip_whitespace": True, "extra": "forbid"}
+
     ingredient_id: int
     quantity: Decimal | None = Field(default=None, gt=0, max_digits=10, decimal_places=3)
     actor: str = Field(min_length=1)
