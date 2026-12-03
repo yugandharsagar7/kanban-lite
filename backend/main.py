@@ -6,7 +6,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from database import create_db_and_tables, get_session
 from settings import FRONTEND_ORIGINS, bakery_today
 from models import CardAction, CardEvent, Ingredient, RestockCard, RestockStatus, Supplier
-from schemas import CardCreate, CardCreated, CardOut, ColumnOut, StatusOut
+from schemas import CardCreate, CardCreated, CardOut, ColumnOut, StatusOut, CardUpdate, CardUpdated
 
 # Columns where a late delivery counts as overdue (docs/requirements.md, "Board display").
 OVERDUE_COLUMNS = {"Ordered", "Delayed"}
@@ -139,3 +139,35 @@ def create_card(data: CardCreate, session: Session = Depends(get_session)):
     )
     session.commit()
     return CardCreated(id=card.id)
+
+
+
+QUANTITY_EDITABLE_IN = {"Running low", "Manager review"}
+
+
+@app.patch("/cards/{card_id}", response_model=CardUpdated)
+def update_card(card_id: int, data: CardUpdate, session: Session = Depends(get_session)):
+    card = session.get(RestockCard, card_id)
+    if card is None or card.deleted_at is not None:
+        raise HTTPException(status_code=404, detail="Card not found")
+
+    status = session.get(RestockStatus, card.status_id)
+    if status.name not in QUANTITY_EDITABLE_IN:
+        raise HTTPException(
+            status_code=409,
+            detail=f"The quantity can't be edited in {status.name}",
+        )
+
+    old_quantity = card.quantity
+    card.quantity = data.quantity
+    session.add(card)
+    session.add(
+        CardEvent(
+            card_id=card.id,
+            action=CardAction.edited,
+            actor=data.actor,
+            note=f"quantity {old_quantity} -> {data.quantity}",
+        )
+    )
+    session.commit()
+    return CardUpdated(id=card.id)

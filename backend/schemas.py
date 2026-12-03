@@ -54,3 +54,13 @@ class CardCreate(SQLModel):
 
 class CardCreated(SQLModel):
     id: int
+
+
+class CardUpdate(SQLModel):
+    model_config = {"str_strip_whitespace": True, "extra": "forbid"}
+    quantity: Decimal = Field(gt=0, max_digits=10, decimal_places=3)
+    actor: str = Field(min_length=1)
+
+
+class CardUpdated(SQLModel):
+    id: int
