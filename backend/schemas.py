@@ -36,6 +36,7 @@ class CardOut(SQLModel):
     is_overdue: bool
     awaiting_payment: bool
     delivery_date_needed: bool
+    refund_due: bool
 
 
 class ColumnOut(StatusOut):
@@ -88,3 +89,22 @@ class CardUpdate(SQLModel):
 
 class CardUpdated(SQLModel):
     id: int
+
+class CardMove(SQLModel):
+    """Move a card to another column (see "Allowed moves" in docs/requirements.md)."""
+
+    model_config = {"str_strip_whitespace": True, "extra": "forbid"}
+
+    to_status_id: int
+    actor: str = Field(min_length=1)
+    # Required for every move back; optional otherwise.
+    note: str | None = Field(default=None, min_length=1)
+    # Required when moving to Delayed (reason and next action) or Cancelled (reason only).
+    reason: str | None = Field(default=None, min_length=1)
+    next_action: str | None = Field(default=None, min_length=1)
+
+
+class CardMoved(SQLModel):
+    id: int
+    status_id: int
+    status_name: str

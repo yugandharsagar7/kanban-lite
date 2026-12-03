@@ -20,7 +20,7 @@ briefly the first time.
    phone numbers, addresses and prices must be made up.
 6. **`docs/requirements.md` is the source of truth.** Check it before building
    anything. If my request conflicts with it, or the feature is listed under
-   "Out of scope for v1", point that out before doing anything.
+   "Backlog (after v1)", point that out before doing anything.
 7. **Use `Decimal` for money and quantities, never `float`.**
 
 ## About the project

@@ -12,8 +12,8 @@ what is needed, what is approved and what is late.
   quantities, moves approved cards to Manager review, and signs off each
   review, even when there are zero items.
 - Bakery Manager: reviews cards in Manager review, confirms the supplier and
-  exact price, sends them to the owner, places orders, handles delays, and
-  can delete cards created by mistake.
+  exact price, sends them to the owner, places orders, handles delays, cancels
+  orders, and can delete cards created by mistake.
 - Owner: gives the last approval before ordering, seeing the estimated total.
 
 In v1 there is no sign-in, and anyone can do any action. Role rules come with
@@ -21,7 +21,7 @@ sign-in in a later version.
 
 ## Board columns
 Running low -> Manager review -> Owner review -> Ordered -> Restocked,
-plus Delayed.
+plus Delayed and Cancelled.
 
 Each column shows whose turn it is. Moving a card forward is that person's
 approval, and the card history records who moved it and when.
@@ -33,32 +33,46 @@ Each status records the role whose turn it is to act on cards in that column:
 - Ordered: Bakery Manager
 - Delayed: Bakery Manager
 - Restocked: none (final status)
+- Cancelled: none (final status)
 
 Once sign-in is added, the same field decides who may move cards out of that
 column.
 
 A card can be edited only by the role whose turn it is in its current column:
 the Head Chef in Running low, and the Bakery Manager in Manager review, Ordered
-and Delayed. Nothing on a card can be edited in Owner review or Restocked. Like
+and Delayed. Nothing on a card can be edited in Owner review, Restocked or Cancelled. Like
 moving, this is enforced once sign-in is added.
 
 Restocked is a final, success status with no next step forward, so it has no
 role. A status records whether it is final.
 
-From owner approval until the card is complete, the Bakery Manager is
+Cancelled is a final status for an order that was cancelled; it also has no
+role. Cancelling ends the order, not the need: if the ingredient is still
+needed, the Bakery Manager creates a new card in Running low.
+
+From owner approval until the card is complete or cancelled, the Bakery Manager is
 accountable for the restock, including supplier problems and delays. A card is
 complete when it is in Restocked and marked paid.
 
 ## Card movement rules
-- A card moves one step at a time, forward or back.
+- A card moves only along the allowed moves in the table below.
 - Moving a card back requires a note explaining why. The person in the
   earlier step reads the note, acts on it and moves the card forward again.
 - There is no reject action. An owner who doesn't approve a card moves it
   back to Manager review with a note.
 - A card can move to Delayed only from Ordered, with a reason and a next
-  action, and returns to Ordered when the problem is solved.
+  action. A delayed card either arrives (Delayed -> Restocked) or is
+  cancelled; it doesn't go back to Ordered. If the supplier gives a new date,
+  the card stays in Delayed and the expected delivery date and next action
+  are edited there.
+- Leaving Delayed (to Restocked or Cancelled) clears the card's delay reason
+  and next action; the history keeps them.
+- The Bakery Manager can cancel an order from Ordered or Delayed, with a
+  required reason.
 - A restocked card can move back to Ordered, with a note (for example, a
   wrong delivery).
+- Moving a card back from Ordered to Owner review clears its expected
+  delivery date.
 - The quantity can be edited in Running low and Manager review; the unit
   price and supplier only in Manager review. All three lock when the card
   moves to Owner review, and unlock if it moves back. A different supplier
@@ -76,10 +90,30 @@ complete when it is in Restocked and marked paid.
 - Only the bakery manager can delete a card (for example, one created by
   mistake). Delete needs a reason. A deleted card is hidden from the board
   but kept in the history. Role rules are enforced once sign-in is added.
-- The bakery manager marks a card paid once it is in Ordered or later
-  (Ordered, Delayed or Restocked). The card records who marked it and when.
+- The bakery manager marks a card paid once it is in Ordered, Delayed or
+  Restocked. The card records who marked it and when.
 - A card that has been marked paid cannot move back from Ordered.
 - A card that has been marked paid cannot be deleted.
+
+### Allowed moves
+Only the moves in this table are allowed; any other move is refused.
+Restocked and Cancelled are final: the only move out of a final column is
+Restocked -> Ordered (a wrong delivery).
+
+| From | To | Kind | Needs |
+| --- | --- | --- | --- |
+| Running low | Manager review | Forward | |
+| Manager review | Owner review | Forward | |
+| Owner review | Ordered | Forward | |
+| Ordered | Restocked | Forward | |
+| Ordered | Delayed | Forward | a reason and a next action |
+| Delayed | Restocked | Forward | clears the delay reason and next action |
+| Manager review | Running low | Back | a note |
+| Owner review | Manager review | Back | a note |
+| Ordered | Owner review | Back | a note; clears the expected delivery date; not allowed once the card is paid |
+| Restocked | Ordered | Back | a note |
+| Ordered | Cancelled | Cancel | a reason |
+| Delayed | Cancelled | Cancel | a reason; clears the delay reason and next action |
 
 ## Board display
 - A card is overdue when its expected delivery date is before the bakery's
@@ -89,6 +123,7 @@ complete when it is in Restocked and marked paid.
   Manager)".
 - A card in Ordered with no expected delivery date shows "Delivery date
   needed (Bakery Manager)".
+- A cancelled card that was paid shows "Refund due (Bakery Manager)".
 
 ## User stories (v1)
 1. As a kitchen assistant, I can create a restock card for an ingredient. It
@@ -96,7 +131,7 @@ complete when it is in Restocked and marked paid.
 2. As a head chef, I can change the quantity on a card in Running low (for
    example, more than usual when I expect extra customers), and the estimated
    total updates (quantity x price per unit).
-3. As anyone, I can drag a card one step forward or back, following the card
+3. As anyone, I can move a card along the allowed moves, following the card
    movement rules.
 4. As a bakery manager, when I move a card to Delayed, I must enter a reason
    (for example, supplier out of stock) and a next action (for example, try
@@ -115,18 +150,59 @@ complete when it is in Restocked and marked paid.
     while it is in Manager review.
 11. As a bakery manager, I can delete a card created by mistake, with a
     reason. It is hidden from the board but kept in the history.
-12. As a bakery manager, I can mark a card paid once it is in Ordered or later.
+12. As a bakery manager, I can mark a card paid once it is in Ordered, Delayed
+    or Restocked.
+13. As a bakery manager, I can cancel an order in Ordered or Delayed, with a
+    reason.
 
-## Out of scope for v1 (planned later)
-- Sign-in and role rules (only the owner can move a card on from Owner review, and so on)
+## Backlog (after v1)
+
+### Planned in the 13-week plan
+- Sign-in and role enforcement, so only the role whose turn it is can move or
+  edit a card (week 8)
+- Azure hosting, deployment pipeline and monitoring (weeks 5-9)
+- AI shift summary (week 10)
+
+### Not scheduled
+
+Orders
 - One-time purchase requests (a bulb, a chair, a temporary cleaner)
+- Handling refunds for cancelled orders that were already paid (v1 only shows
+  "Refund due (Bakery Manager)")
+- Offer to create the replacement card when an order is cancelled (v1: the
+  Bakery Manager creates it by hand)
+- Prices per supplier, so changing a card's supplier suggests that supplier's
+  price
+- Keep the unit on the card as part of the snapshot
+
+Board
+- Mobile layout
+- Hide old cards in final columns (Restocked, Cancelled) after a while, for
+  example 7 days, so the board doesn't fill up
+- Show why a card was cancelled on the card itself (v1 keeps the reason only
+  in the card history)
+- Drag cards to reorder them within a column
+
+Reviews
 - Notifications for missed reviews (v1 shows an alert on the board only)
+
+Admin
 - Opening days and public holidays in admin settings (v1 assumes open every day)
+- Screens to manage suppliers, ingredients and prices
+
+Reports
 - Reports over time (week, month, 3, 6 and 12 months) and usage metrics
-- Mobile layout; more than one bakery
+- Orders per supplier, and delays and cancellations per supplier
+- Ingredient usage, based on restocked quantities
+
+Scale
+- More than one bakery
+
+Tidy-up
+- Remove the old httpx package once nothing uses it
 
 ## Open questions
-- How are refunds or cancelled paid orders handled? Out of scope for v1.
+- Can a review sign-off be corrected after it's saved, and by whom?
 
 ## Non-functional requirements
 - Works in Chrome and Edge.
@@ -155,7 +231,7 @@ complete when it is in Restocked and marked paid.
 - RestockStatus: id, name, position, responsible_role, is_final
 
   responsible_role is one of the roles under "Users (roles)". It is empty only
-  for final statuses, and is_final is true only for Restocked.
+  for final statuses, and is_final is true only for Restocked and Cancelled.
 - RestockCard: id, ingredient_id, status_id, supplier_id, quantity,
   unit_price, expected_delivery_date, delay_reason, delay_next_action,
   position, created_at, paid_at, paid_by, deleted_at, deleted_by,
@@ -167,7 +243,8 @@ complete when it is in Restocked and marked paid.
   must include a note. Marking a card paid records a "paid" event. Deletes are
   also recorded as events, so the history is complete.
   A delete must include the reason as its note. A move to Delayed records the
-  reason and next action in its note, so past delays stay in the history. An
+  reason and next action in its note, so past delays stay in the history. A
+  move to Cancelled records the reason in its note. An
   edit records what changed, from and to, in its note. from_status_id and
   to_status_id are filled only for moves (and to_status_id for created).
 - ReviewSignOff: id, business_date, session (morning or afternoon), signed_by,

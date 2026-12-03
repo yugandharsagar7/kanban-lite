@@ -20,10 +20,10 @@ def test_seed_runs_twice_without_errors(engine):
     seed(engine)
     seed(engine)  # the second run must start clean, not add a second copy
     with Session(engine) as session:
-        assert len(session.exec(select(RestockCard)).all()) == 10
+        assert len(session.exec(select(RestockCard)).all()) == 11
 
 
-def test_six_statuses_are_in_board_order(engine):
+def test_seven_statuses_are_in_board_order(engine):
     seed(engine)
     with Session(engine) as session:
         statuses = session.exec(select(RestockStatus).order_by(RestockStatus.position)).all()
@@ -36,6 +36,7 @@ def test_six_statuses_are_in_board_order(engine):
         "Ordered",
         "Restocked",
         "Delayed",
+        "Cancelled",
     ]
 
 
@@ -70,4 +71,14 @@ def test_each_status_has_its_role_and_final_flag(engine):
         ("Ordered", Role.bakery_manager, False),
         ("Restocked", None, True),
         ("Delayed", Role.bakery_manager, False),
+        ("Cancelled", None, True),
     ]
+
+
+def test_demo_data_has_a_cancelled_card_that_was_paid(engine):
+    seed(engine)
+    with Session(engine) as session:
+        cancelled = session.exec(select(RestockStatus).where(RestockStatus.name == "Cancelled")).one()
+        cards = session.exec(select(RestockCard).where(RestockCard.status_id == cancelled.id)).all()
+    assert len(cards) == 1
+    assert cards[0].paid_at is not None

@@ -1,11 +1,18 @@
 import { CardTile } from './CardTile'
 import type { Column } from './types'
 
+// Header text for the final columns, which are nobody's turn. Checked by name,
+// because the two final columns mean different things (docs/requirements.md).
+const FINAL_COLUMN_LABELS: Record<string, string> = {
+  Restocked: 'Done',
+  Cancelled: 'Closed',
+}
+
 // One column: its name, whose turn it is, then its cards in order.
 export function BoardColumn({ column }: { column: Column }) {
   const headingId = `column-${column.id}`
-  // Final columns (Restocked) have no next step, so nobody's turn.
-  const turn = column.is_final ? 'Done' : `Turn: ${column.responsible_role_name ?? 'not set'}`
+  const turn =
+    FINAL_COLUMN_LABELS[column.name] ?? `Turn: ${column.responsible_role_name ?? 'not set'}`
 
   return (
     <section className="column" aria-labelledby={headingId}>

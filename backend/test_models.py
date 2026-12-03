@@ -224,6 +224,20 @@ def test_final_status_cannot_have_a_role(session):
         )
 
 
+def test_more_than_one_final_status_is_allowed(session):
+    save(session, RestockStatus(name="Restocked", position=5, is_final=True))
+    save(session, RestockStatus(name="Cancelled", position=7, is_final=True))
+
+
+def test_blank_event_actor_is_rejected(session, saved_basics):
+    card = save(session, make_card(saved_basics))
+    with pytest.raises(IntegrityError):
+        save(
+            session,
+            CardEvent(card_id=card.id, action=CardAction.created, to_status_id=card.status_id, actor="   "),
+        )
+
+
 def test_second_signoff_for_same_date_and_session_is_rejected(session):
     save(session, make_signoff())
     save(session, make_signoff(session=ReviewSession.afternoon))  # same date, other session: fine

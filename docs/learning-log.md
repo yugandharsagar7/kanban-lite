@@ -39,6 +39,18 @@ the README.
 - Office hours go to browser-only learning (Python practice, system design,
   reading ahead), home hours to building. No Kanban Lite code on the office machine.
 
+**Card moves (same week)**
+- The card lifecycle is a state machine: columns are states, and only the 12
+  moves in the allowed-moves table are possible. Every other move gets 409.
+  An explicit table, not position arithmetic: Delayed sits beside Ordered.
+- My design: a delayed order either arrives (Restocked) or is cancelled; it
+  never goes back to Ordered. Cancelling ends the order, not the need: a new
+  card is a new order. Cancelled after payment shows "Refund due".
+- When a meaning changes ("final" no longer means "successful"), check every
+  layer that relied on it: the back end and the front end both assumed it.
+- Make failures visible: a final column with no label shows "Turn: not set".
+- Features for later go in one place: the Backlog in the requirements.
+
 **In my own words:**
 
 ## 2026-11-25 to 28: First look at the board in the browser

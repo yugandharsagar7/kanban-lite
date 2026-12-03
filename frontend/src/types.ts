@@ -22,6 +22,7 @@ export interface Card {
   is_overdue: boolean
   awaiting_payment: boolean
   delivery_date_needed: boolean
+  refund_due: boolean
 }
 
 export interface Column {

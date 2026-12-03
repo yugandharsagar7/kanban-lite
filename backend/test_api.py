@@ -7,7 +7,7 @@ Every test uses a fresh in-memory database. Two things keep kanban.db safe:
 All data comes from seed.py, so it is all made up.
 """
 
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 
 import pytest
@@ -132,6 +132,7 @@ def test_statuses_come_in_board_order_with_their_roles(seeded_client):
         ("Ordered", "bakery_manager", "Bakery Manager", False),
         ("Restocked", None, None, True),
         ("Delayed", "bakery_manager", "Bakery Manager", False),
+        ("Cancelled", None, None, True),
     ]
 
 
@@ -140,7 +141,7 @@ def test_statuses_come_in_board_order_with_their_roles(seeded_client):
 # ---------------------------------------------------------------------------
 
 
-def test_board_has_six_columns_with_the_seeded_cards(seeded_client):
+def test_board_has_seven_columns_with_the_seeded_cards(seeded_client):
     board = get_board(seeded_client)
     assert [(col["name"], len(col["cards"])) for col in board] == [
         ("Running low", 2),
@@ -149,6 +150,7 @@ def test_board_has_six_columns_with_the_seeded_cards(seeded_client):
         ("Ordered", 2),
         ("Restocked", 1),
         ("Delayed", 1),
+        ("Cancelled", 1),
     ]
 
 
@@ -187,7 +189,7 @@ def test_estimated_total_is_exact(seeded_client):
 def test_only_the_paid_card_is_marked_paid(seeded_client):
     board = get_board(seeded_client)
     paid = [(col["name"], c["ingredient"]) for col in board for c in col["cards"] if c["is_paid"]]
-    assert paid == [("Restocked", "Bread flour")]
+    assert paid == [("Restocked", "Bread flour"), ("Cancelled", "Heavy cream")]
 
 
 def test_cards_in_a_column_follow_position_then_id(seeded_client, engine):
@@ -704,3 +706,304 @@ def test_only_ordered_cards_can_need_a_delivery_date(seeded_client):
     # Running low, Manager review and Owner review cards have no date, but don't need one yet.
     board = get_board(seeded_client)
     assert [c["ingredient"] for c in all_cards(board) if c["delivery_date_needed"]] == []
+
+
+# ---------------------------------------------------------------------------
+# Awaiting payment and refund due, with the Cancelled column
+# ---------------------------------------------------------------------------
+
+
+def test_unpaid_cancelled_card_is_not_awaiting_payment(seeded_client, engine):
+    cream = find_card(engine, "Cancelled", "Heavy cream")
+    update_card(engine, cream, paid_at=None, paid_by=None)
+    assert card(get_board(seeded_client), "Cancelled", "Heavy cream")["awaiting_payment"] is False
+
+
+def test_paid_cancelled_card_shows_refund_due(seeded_client):
+    assert card(get_board(seeded_client), "Cancelled", "Heavy cream")["refund_due"] is True
+
+
+def test_unpaid_cancelled_card_has_no_refund_due(seeded_client, engine):
+    cream = find_card(engine, "Cancelled", "Heavy cream")
+    update_card(engine, cream, paid_at=None, paid_by=None)
+    assert card(get_board(seeded_client), "Cancelled", "Heavy cream")["refund_due"] is False
+
+
+def test_only_cancelled_cards_can_have_refund_due(seeded_client):
+    # The restocked bread flour is paid too, but it was delivered: no refund.
+    board = get_board(seeded_client)
+    assert [(col["name"], c["ingredient"]) for col in board for c in col["cards"] if c["refund_due"]] == [
+        ("Cancelled", "Heavy cream")
+    ]
+
+
+def test_cancelled_card_cannot_be_edited(seeded_client, engine):
+    cream = find_card(engine, "Cancelled", "Heavy cream")
+    response = seeded_client.patch(
+        f"/cards/{cream}", json={"expected_delivery_date": "2026-12-24", "actor": "Manager Alex"}
+    )
+    assert response.status_code == 409
+    assert "Cancelled" in response.json()["detail"]
+
+
+# ---------------------------------------------------------------------------
+# POST /cards/{id}/move
+# ---------------------------------------------------------------------------
+
+# Written out from "Allowed moves" in docs/requirements.md.
+REQUIRED_MOVES = {
+    ("Running low", "Manager review"): "forward",
+    ("Manager review", "Owner review"): "forward",
+    ("Owner review", "Ordered"): "forward",
+    ("Ordered", "Restocked"): "forward",
+    ("Ordered", "Delayed"): "forward",
+    ("Delayed", "Restocked"): "forward",
+    ("Manager review", "Running low"): "back",
+    ("Owner review", "Manager review"): "back",
+    ("Ordered", "Owner review"): "back",
+    ("Restocked", "Ordered"): "back",
+    ("Ordered", "Cancelled"): "cancel",
+    ("Delayed", "Cancelled"): "cancel",
+}
+
+# One seeded card in each column that has cards to move.
+CARD_IN = {
+    "Running low": "Bread flour",
+    "Manager review": "Granulated sugar",
+    "Owner review": "Unsalted butter",
+    "Ordered": "Heavy cream",
+    "Restocked": "Bread flour",
+    "Delayed": "Vanilla pods",
+    "Cancelled": "Heavy cream",
+}
+
+
+def status_id(engine, name):
+    with Session(engine) as session:
+        return session.exec(select(RestockStatus.id).where(RestockStatus.name == name)).one()
+
+
+def status_name_of(engine, card_id):
+    with Session(engine) as session:
+        return session.get(RestockStatus, session.get(RestockCard, card_id).status_id).name
+
+
+def moved_events(engine, card_id):
+    with Session(engine) as session:
+        return session.exec(
+            select(CardEvent)
+            .where(CardEvent.card_id == card_id, CardEvent.action == CardAction.moved)
+            .order_by(CardEvent.id)
+        ).all()
+
+
+def move_body(engine, to, kind=None, **extra):
+    """A complete, valid move request for this kind of move."""
+    body = {"to_status_id": status_id(engine, to), "actor": "Manager Alex"}
+    if kind == "back":
+        body["note"] = "Sent back to check"
+    if to == "Delayed":
+        body.update(reason="Supplier out of stock", next_action="Try another supplier")
+    if to == "Cancelled":
+        body["reason"] = "Supplier closed"
+    body.update(extra)
+    return body
+
+
+def test_allowed_moves_match_the_requirements():
+    assert main.ALLOWED_MOVES == REQUIRED_MOVES
+
+
+@pytest.mark.parametrize("from_name, to_name", list(REQUIRED_MOVES), ids=lambda name: name)
+def test_every_allowed_move_succeeds(seeded_client, engine, from_name, to_name):
+    card_id = find_card(engine, from_name, CARD_IN[from_name])
+    kind = REQUIRED_MOVES[(from_name, to_name)]
+    response = seeded_client.post(f"/cards/{card_id}/move", json=move_body(engine, to_name, kind))
+    assert response.status_code == 200
+    assert status_name_of(engine, card_id) == to_name
+
+
+@pytest.mark.parametrize(
+    "from_name, to_name",
+    [
+        ("Running low", "Owner review"),
+        ("Running low", "Ordered"),
+        ("Owner review", "Running low"),
+        ("Ordered", "Running low"),
+        ("Delayed", "Ordered"),
+        ("Restocked", "Delayed"),
+        ("Restocked", "Cancelled"),
+        ("Cancelled", "Ordered"),
+        ("Running low", "Running low"),
+    ],
+    ids=lambda name: name,
+)
+def test_move_not_in_the_table_gives_409(seeded_client, engine, from_name, to_name):
+    card_id = find_card(engine, from_name, CARD_IN[from_name])
+    before = count_rows(engine)
+    response = seeded_client.post(
+        f"/cards/{card_id}/move", json=move_body(engine, to_name, "back")
+    )
+    assert response.status_code == 409
+    assert response.json()["detail"] == f"Can't move a card from {from_name} to {to_name}"
+    assert status_name_of(engine, card_id) == from_name
+    assert count_rows(engine) == before
+
+
+def test_paid_card_cannot_move_back_from_ordered(seeded_client, engine):
+    cream = find_card(engine, "Ordered", "Heavy cream")
+    update_card(engine, cream, paid_at=datetime(2026, 11, 30, 15, 0, tzinfo=timezone.utc), paid_by="Manager Alex")
+    before = count_rows(engine)
+    response = seeded_client.post(f"/cards/{cream}/move", json=move_body(engine, "Owner review", "back"))
+    assert response.status_code == 409
+    assert response.json()["detail"] == "A paid card can't move back from Ordered"
+    assert count_rows(engine) == before
+
+
+def test_paid_card_can_be_cancelled_and_then_shows_refund_due(seeded_client, engine):
+    eggs = find_card(engine, "Ordered", "Free-range eggs")
+    update_card(engine, eggs, paid_at=datetime(2026, 11, 30, 15, 0, tzinfo=timezone.utc), paid_by="Manager Alex")
+    response = seeded_client.post(f"/cards/{eggs}/move", json=move_body(engine, "Cancelled"))
+    assert response.status_code == 200
+    assert card(get_board(seeded_client), "Cancelled", "Free-range eggs")["refund_due"] is True
+
+
+@pytest.mark.parametrize(
+    "from_name, to_name",
+    [move for move, kind in REQUIRED_MOVES.items() if kind == "back"],
+    ids=lambda name: name,
+)
+def test_move_back_needs_a_note(seeded_client, engine, from_name, to_name):
+    card_id = find_card(engine, from_name, CARD_IN[from_name])
+    before = count_rows(engine)
+    response = seeded_client.post(f"/cards/{card_id}/move", json=move_body(engine, to_name))
+    assert response.status_code == 422
+    assert count_rows(engine) == before
+
+
+@pytest.mark.parametrize("missing", ["reason", "next_action"])
+def test_move_to_delayed_needs_reason_and_next_action(seeded_client, engine, missing):
+    cream = find_card(engine, "Ordered", "Heavy cream")
+    body = move_body(engine, "Delayed")
+    del body[missing]
+    before = count_rows(engine)
+    assert seeded_client.post(f"/cards/{cream}/move", json=body).status_code == 422
+    assert count_rows(engine) == before
+
+
+@pytest.mark.parametrize("from_name", ["Ordered", "Delayed"])
+def test_cancelling_needs_a_reason(seeded_client, engine, from_name):
+    card_id = find_card(engine, from_name, CARD_IN[from_name])
+    body = move_body(engine, "Cancelled")
+    del body["reason"]
+    before = count_rows(engine)
+    assert seeded_client.post(f"/cards/{card_id}/move", json=body).status_code == 422
+    assert count_rows(engine) == before
+
+
+@pytest.mark.parametrize(
+    "from_name, to_name, extra",
+    [
+        ("Running low", "Manager review", {"reason": "Busy weekend"}),
+        ("Ordered", "Restocked", {"next_action": "Call them"}),
+        ("Ordered", "Cancelled", {"next_action": "Call them"}),
+    ],
+    ids=["reason on a normal move", "next action on a normal move", "next action on a cancel"],
+)
+def test_reason_and_next_action_only_where_they_belong(seeded_client, engine, from_name, to_name, extra):
+    card_id = find_card(engine, from_name, CARD_IN[from_name])
+    before = count_rows(engine)
+    response = seeded_client.post(f"/cards/{card_id}/move", json=move_body(engine, to_name, **extra))
+    assert response.status_code == 422
+    assert count_rows(engine) == before
+
+
+def test_move_records_one_event_with_from_to_actor_and_note(seeded_client, engine):
+    butter = find_card(engine, "Owner review", "Unsalted butter")
+    before = len(moved_events(engine, butter))
+    seeded_client.post(
+        f"/cards/{butter}/move",
+        json={"to_status_id": status_id(engine, "Manager review"), "actor": "Owner Morgan", "note": "Check the price"},
+    )
+    events = moved_events(engine, butter)
+    assert len(events) == before + 1
+    last = events[-1]
+    assert (last.from_status_id, last.to_status_id, last.actor, last.note) == (
+        status_id(engine, "Owner review"),
+        status_id(engine, "Manager review"),
+        "Owner Morgan",
+        "Check the price",
+    )
+
+
+def test_move_to_delayed_saves_and_records_reason_and_next_action(seeded_client, engine):
+    cream = find_card(engine, "Ordered", "Heavy cream")
+    seeded_client.post(f"/cards/{cream}/move", json=move_body(engine, "Delayed"))
+    saved = saved_card(engine, cream)
+    assert (saved.delay_reason, saved.delay_next_action) == ("Supplier out of stock", "Try another supplier")
+    assert moved_events(engine, cream)[-1].note == "Reason: Supplier out of stock. Next action: Try another supplier."
+
+
+@pytest.mark.parametrize("to_name", ["Restocked", "Cancelled"])
+def test_leaving_delayed_clears_delay_details_but_history_keeps_them(seeded_client, engine, to_name):
+    vanilla = find_card(engine, "Delayed", "Vanilla pods")
+    response = seeded_client.post(f"/cards/{vanilla}/move", json=move_body(engine, to_name))
+    assert response.status_code == 200
+    saved = saved_card(engine, vanilla)
+    assert (saved.delay_reason, saved.delay_next_action) == (None, None)
+    notes = [event.note or "" for event in moved_events(engine, vanilla)]
+    assert any("Supplier out of stock" in note for note in notes)
+
+
+def test_cancelling_records_the_reason_in_the_event_note(seeded_client, engine):
+    eggs = find_card(engine, "Ordered", "Free-range eggs")
+    seeded_client.post(f"/cards/{eggs}/move", json=move_body(engine, "Cancelled"))
+    assert moved_events(engine, eggs)[-1].note == "Reason: Supplier closed."
+
+
+def test_moving_back_from_ordered_clears_the_expected_delivery_date(seeded_client, engine):
+    cream = find_card(engine, "Ordered", "Heavy cream")
+    assert saved_card(engine, cream).expected_delivery_date is not None
+    seeded_client.post(f"/cards/{cream}/move", json=move_body(engine, "Owner review", "back"))
+    assert saved_card(engine, cream).expected_delivery_date is None
+
+
+def test_moved_card_goes_to_the_end_of_its_new_column(seeded_client, engine):
+    sugar = find_card(engine, "Manager review", "Granulated sugar")
+    seeded_client.post(f"/cards/{sugar}/move", json=move_body(engine, "Owner review"))
+    ids = [c["id"] for c in column(get_board(seeded_client), "Owner review")["cards"]]
+    assert ids[-1] == sugar
+
+
+def test_moving_a_deleted_card_gives_404(seeded_client, engine):
+    with Session(engine) as session:
+        deleted = session.exec(select(RestockCard.id).where(RestockCard.deleted_at.is_not(None))).one()
+    response = seeded_client.post(f"/cards/{deleted}/move", json=move_body(engine, "Manager review"))
+    assert response.status_code == 404
+
+
+def test_moving_an_unknown_card_gives_404(seeded_client, engine):
+    assert seeded_client.post("/cards/999/move", json=move_body(engine, "Manager review")).status_code == 404
+
+
+def test_moving_to_an_unknown_column_gives_404(seeded_client, engine):
+    flour = find_card(engine, "Running low", "Bread flour")
+    response = seeded_client.post(f"/cards/{flour}/move", json={"to_status_id": 999, "actor": "Chef Sam"})
+    assert response.status_code == 404
+    assert response.json()["detail"] == "Column not found"
+
+
+@pytest.mark.parametrize(
+    "change",
+    [{"actor": None}, {"actor": "   "}, {"note": "   "}, {"position": 0}],
+    ids=["missing actor", "blank actor", "blank note", "unknown field"],
+)
+def test_invalid_move_request_is_rejected(seeded_client, engine, change):
+    flour = find_card(engine, "Running low", "Bread flour")
+    body = move_body(engine, "Manager review")
+    body.update(change)
+    if body["actor"] is None:
+        del body["actor"]
+    before = count_rows(engine)
+    assert seeded_client.post(f"/cards/{flour}/move", json=body).status_code == 422
+    assert count_rows(engine) == before

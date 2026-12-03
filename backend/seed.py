@@ -35,6 +35,7 @@ STATUSES = [
     ("Ordered", Role.bakery_manager, False),
     ("Restocked", None, True),
     ("Delayed", Role.bakery_manager, False),
+    ("Cancelled", None, True),
 ]
 
 # Made-up people.
@@ -208,7 +209,7 @@ def add_card(
 
 
 def add_cards(session, statuses, ingredients):
-    """10 cards across all six columns."""
+    """11 cards across all seven columns."""
     today = bakery_today()
     to_ordered = ["Manager review", "Owner review", "Ordered"]
 
@@ -310,6 +311,33 @@ def add_cards(session, statuses, ingredients):
         )
     )
 
+    # 11. Cancelled after being paid: the supplier closed, so a refund is due.
+    card, ordered_at = add_card(
+        session, statuses, ingredients["Heavy cream"],
+        created_at=bakery_time(days_ago=9, hour=8),
+        moves=to_ordered, hours_between=24,
+        expected_delivery_date=today - timedelta(days=4),
+    )
+    paid_at = ordered_at + timedelta(hours=2)
+    card.paid_at = paid_at
+    card.paid_by = MANAGER
+    session.add(
+        CardEvent(card_id=card.id, action=CardAction.paid, actor=MANAGER, timestamp=paid_at)
+    )
+    cancelled_at = paid_at + timedelta(days=1)
+    card.status_id = statuses["Cancelled"].id
+    session.add(
+        CardEvent(
+            card_id=card.id,
+            action=CardAction.moved,
+            from_status_id=statuses["Ordered"].id,
+            to_status_id=statuses["Cancelled"].id,
+            actor=MANAGER,
+            note="Reason: Supplier closed for renovation.",
+            timestamp=cancelled_at,
+        )
+    )
+
 
 def add_signoffs(session):
     """Yesterday's two reviews are signed off; today's morning review is missing."""
@@ -342,6 +370,6 @@ if __name__ == "__main__":
     except NotSQLiteError as error:
         raise SystemExit(str(error))
     print(
-        "Seeded Sunrise Bakery demo data: 6 columns, 3 suppliers, 8 ingredients, "
-        "10 cards (1 deleted) with history, and 2 review sign-offs."
+        "Seeded Sunrise Bakery demo data: 7 columns, 3 suppliers, 8 ingredients, "
+        "11 cards (1 deleted, 1 cancelled) with history, and 2 review sign-offs."
     )
