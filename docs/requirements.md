@@ -37,6 +37,11 @@ Each status records the role whose turn it is to act on cards in that column:
 Once sign-in is added, the same field decides who may move cards out of that
 column.
 
+A card can be edited only by the role whose turn it is in its current column:
+the Head Chef in Running low, and the Bakery Manager in Manager review, Ordered
+and Delayed. Nothing on a card can be edited in Owner review or Restocked. Like
+moving, this is enforced once sign-in is added.
+
 Restocked is a final, success status with no next step forward, so it has no
 role. A status records whether it is final.
 
@@ -54,8 +59,20 @@ complete when it is in Restocked and marked paid.
   action, and returns to Ordered when the problem is solved.
 - A restocked card can move back to Ordered, with a note (for example, a
   wrong delivery).
-- The unit price can be edited only in Manager review. It locks when the
-  card moves to Owner review, and unlocks if it moves back.
+- The quantity can be edited in Running low and Manager review; the unit
+  price and supplier only in Manager review. All three lock when the card
+  moves to Owner review, and unlock if it moves back. A different supplier
+  after Owner review means moving the card back to Manager review, so the
+  owner approves the new amount.
+- When a card reaches Ordered, the Bakery Manager places the order and enters
+  the expected delivery date. The app suggests the bakery's today plus the
+  ingredient's usual delivery days. The date can then be edited in Ordered
+  and Delayed.
+- The delay reason and next action can be edited while the card is in
+  Delayed.
+- Deleted cards cannot be edited.
+- Every edit says who made it, and records an "edited" event saying what
+  changed, from and to.
 - Only the bakery manager can delete a card (for example, one created by
   mistake). Delete needs a reason. A deleted card is hidden from the board
   but kept in the history. Role rules are enforced once sign-in is added.
@@ -70,13 +87,15 @@ complete when it is in Restocked and marked paid.
 - The board shows each delayed card's reason and next action.
 - A restocked card that isn't paid yet shows "Awaiting payment (Bakery
   Manager)".
+- A card in Ordered with no expected delivery date shows "Delivery date
+  needed (Bakery Manager)".
 
 ## User stories (v1)
 1. As a kitchen assistant, I can create a restock card for an ingredient. It
    appears in Running low with that ingredient's regular restock quantity.
-2. As a head chef, I can change the quantity on a card (for example, more than
-   usual when I expect extra customers), and the estimated total updates
-   (quantity x price per unit).
+2. As a head chef, I can change the quantity on a card in Running low (for
+   example, more than usual when I expect extra customers), and the estimated
+   total updates (quantity x price per unit).
 3. As anyone, I can drag a card one step forward or back, following the card
    movement rules.
 4. As a bakery manager, when I move a card to Delayed, I must enter a reason
@@ -92,8 +111,8 @@ complete when it is in Restocked and marked paid.
    orders (in Ordered or Delayed) with their expected delivery date.
 9. As anyone, when I move a card back one step, I must enter a note
    explaining why.
-10. As a bakery manager, I can edit a card's unit price until I move it to
-    Owner review.
+10. As a bakery manager, I can edit a card's quantity, unit price and supplier
+    while it is in Manager review.
 11. As a bakery manager, I can delete a card created by mistake, with a
     reason. It is hidden from the board but kept in the history.
 12. As a bakery manager, I can mark a card paid once it is in Ordered or later.
