@@ -43,17 +43,55 @@ until it's back on the shelf.
 
 ## Run it locally (macOS)
 
+You need three Terminal windows: two run the servers and stay busy, and the
+third is free for commands.
+
+| Window | Folder | Command | Keep it running? |
+| --- | --- | --- | --- |
+| 1. API | `backend` (with `.venv` active) | `uvicorn main:app --reload` | Yes |
+| 2. Front end | `frontend` | `npm run dev` | Yes |
+| 3. Commands | anywhere | `pytest`, `python seed.py`, `git ...` | Free window |
+
+Stop a server with **Ctrl + C** in its window.
+
+**First-time setup**
+
 ```bash
 # Back end
 cd backend
-python3 -m venv .venv
+python3.12 -m venv .venv
 source .venv/bin/activate
 pip install -r requirements.txt
-uvicorn main:app --reload
-# API docs: http://127.0.0.1:8000/docs
+python seed.py            # creates kanban.db with made-up demo data
+
+# Front end
+cd ../frontend
+npm install
+cp .env.example .env      # points the page at the API
 ```
 
-[Front end steps will be added when the front end is built.]
+**Every session**
+
+```bash
+# Window 1: the API (http://127.0.0.1:8000/docs)
+cd backend
+source .venv/bin/activate
+uvicorn main:app --reload
+
+# Window 2: the board (open http://localhost:5173, not 127.0.0.1)
+cd frontend
+npm run dev
+
+# Window 3: tests and fresh demo data
+cd backend
+source .venv/bin/activate
+pytest                    # back-end tests
+python seed.py            # rebuilds kanban.db; dates are relative to today
+cd ../frontend
+npx vitest run            # front-end tests
+```
+
+New data only needs a browser refresh, not a server restart.
 
 ## Docs
 
